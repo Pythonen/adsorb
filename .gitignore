@@ -4,3 +4,7 @@
 /Cargo.lock
 /debug
 /.cargo
+
+# Environment files (contains WiFi credentials)
+.env
+*.env.local
