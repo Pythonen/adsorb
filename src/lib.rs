@@ -27,7 +27,7 @@ pub fn is_blocked_domain(domain: &str) -> bool {
         normalized_domain == *blocked
             || normalized_domain
                 .strip_suffix(blocked)
-                .is_some_and(|prefix| !prefix.is_empty() && prefix.ends_with('.'))
+                .is_some_and(|prefix| prefix.ends_with('.'))
     })
 }
 
@@ -97,6 +97,7 @@ mod tests {
     #[test]
     fn matches_subdomain() {
         assert!(is_blocked_domain("ads.pagead2.googlesyndication.com"));
+        assert!(is_blocked_domain("a.b.c.doubleclick.net"));
     }
 
     #[test]
