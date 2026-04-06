@@ -1,19 +1,31 @@
+#[cfg(target_os = "espidf")]
 use std::net::{IpAddr, SocketAddr, UdpSocket};
+#[cfg(target_os = "espidf")]
 use std::str::FromStr;
 
-use domain::base::iana::{Class, Rcode};
-use domain::base::{Message, MessageBuilder, Record, ToName, Ttl};
-use domain::rdata::A;
+#[cfg(target_os = "espidf")]
+use adsorb::{is_blocked_domain, resolve_sinkhole};
+#[cfg(target_os = "espidf")]
+use domain::base::Message;
+#[cfg(target_os = "espidf")]
 use esp_idf_svc::eventloop::EspSystemEventLoop;
+#[cfg(target_os = "espidf")]
 use esp_idf_svc::hal::prelude::Peripherals;
+#[cfg(target_os = "espidf")]
 use esp_idf_svc::log::EspLogger;
+#[cfg(target_os = "espidf")]
 use esp_idf_svc::nvs::EspDefaultNvsPartition;
+#[cfg(target_os = "espidf")]
 use esp_idf_svc::wifi::*;
+#[cfg(target_os = "espidf")]
 use log::info;
 
+#[cfg(target_os = "espidf")]
 const SSID: &str = "";
+#[cfg(target_os = "espidf")]
 const PASSWORD: &str = "";
 
+#[cfg(target_os = "espidf")]
 fn connect_wifi(wifi: &mut BlockingWifi<EspWifi<'static>>) {
     let wifi_configuration: Configuration = Configuration::Client(ClientConfiguration {
         ssid: SSID.try_into().unwrap(),
@@ -36,52 +48,13 @@ fn connect_wifi(wifi: &mut BlockingWifi<EspWifi<'static>>) {
     info!("Wifi netif up");
 }
 
-// TODO: Get from federated list of ad related domains
-static BLOCKED_DOMAINS: &[&str] = &[
-    "doubleclick.net",
-    "googlesyndication.com",
-    "ad.doubleclick.net",
-    "pagead2.googlesyndication.com",
-];
-
-struct SinkholeHandler;
-
-impl SinkholeHandler {
-    fn check(domain: &str) -> bool {
-        if BLOCKED_DOMAINS.contains(&domain) {
-            true
-        } else {
-            false
-        }
-    }
-
-    fn resolve(msg: &Message<Vec<u8>>) -> Vec<u8> {
-        let mut builder = MessageBuilder::new_vec()
-            .start_answer(msg, Rcode::NOERROR)
-            .unwrap();
-
-        let _ = msg.question().map(|q| {
-            // TODO: unwrap :(
-            let domain_name = q.unwrap().qname().to_name::<Vec<_>>();
-            // TODO: TTL maybe from config or such?
-            let record = Record::new(
-                domain_name,
-                Class::IN,
-                Ttl::from_secs(86400),
-                A::from_octets(0, 0, 0, 0),
-            );
-            // TODO: unwrap :(
-            builder.push(record).unwrap();
-        });
-        builder.finish()
-    }
-}
-
+#[cfg(target_os = "espidf")]
 struct Request {
     addr: SocketAddr,
     id: u16,
 }
 
+#[cfg(target_os = "espidf")]
 fn handle_connection() {
     let buf_sz = 1024;
 
@@ -119,25 +92,20 @@ fn handle_connection() {
             }
         } else {
             // Handle client DNS request
-            let questions: Vec<_> = message.question().collect();
-            let filter = questions.iter().any(|&q| {
-                let domain = q.unwrap().qname().to_string();
-                SinkholeHandler::check(&domain)
-            });
-            if filter {
-                let answer = SinkholeHandler::resolve(&message);
+            let should_filter = message
+                .question()
+                .flatten()
+                .any(|q| is_blocked_domain(&q.qname().to_string()));
+            if should_filter {
+                let answer = resolve_sinkhole(&message);
                 socket.send_to(&answer, recv_addr).unwrap();
-                println!(
-                    "{} filtered domain: {}",
-                    recv_addr.ip(),
-                    message.first_question().unwrap().qname().to_string(),
-                );
+                if let Some(question) = message.first_question().ok().flatten() {
+                    println!("{} filtered domain: {}", recv_addr.ip(), question.qname());
+                }
             } else {
-                println!(
-                    "{} requested domain: {}",
-                    recv_addr.ip(),
-                    message.first_question().unwrap().qname().to_string(),
-                );
+                if let Some(question) = message.first_question().ok().flatten() {
+                    println!("{} requested domain: {}", recv_addr.ip(), question.qname());
+                }
 
                 reqs.push(Request {
                     addr: recv_addr,
@@ -149,6 +117,7 @@ fn handle_connection() {
     }
 }
 
+#[cfg(target_os = "espidf")]
 fn main() {
     esp_idf_svc::sys::link_patches();
     EspLogger::initialize_default();
@@ -166,4 +135,10 @@ fn main() {
     connect_wifi(&mut wifi);
 
     handle_connection();
+}
+
+#[cfg(not(target_os = "espidf"))]
+fn main() {
+    // Keep host builds available for unit tests and CI.
+    println!("adsorb runs on ESP-IDF targets only");
 }
