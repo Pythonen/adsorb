@@ -38,12 +38,18 @@ extern crate alloc;
 // This creates a default app-descriptor required by the esp-idf bootloader.
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
 esp_bootloader_esp_idf::esp_app_desc!();
-const SSID: &'static str = env!("SSID");
-const PASSWORD: &'static str = env!("PASSWORD");
+const SSID: &str = match option_env!("SSID") {
+    Some(ssid) => ssid,
+    None => "your-ssid",
+};
+const PASSWORD: &str = match option_env!("PASSWORD") {
+    Some(password) => password,
+    None => "your-password",
+};
 // TODO:
 //- Set a DHCP reservation in router for ESP MAC -> 192.168.1.50
 //- Then configure router DHCP DNS to 192.168.1.50
-const STATIC_IP: &'static str = "192.168.1.50"; //env!("STATIC_IP");
+// const STATIC_IP: &'static str = "192.168.1.50"; //env!("STATIC_IP");
 
 #[allow(
     clippy::large_stack_frames,
