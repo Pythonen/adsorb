@@ -7,17 +7,17 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
-// use core::net::Ipv4Addr;
-// use core::str::FromStr;
-use defmt::{error, info, println};
+use defmt::{error, info, println, warn};
 use embassy_executor::Spawner;
-use embassy_net::{DhcpConfig, Runner, Stack};
+use embassy_net::{
+    DhcpConfig, Runner, Stack,
+    udp::{PacketMetadata, UdpSocket},
+};
 use embassy_time::{Duration, Timer};
 use esp_hal::clock::CpuClock;
 use esp_hal::timer::timg::TimerGroup;
 use esp_println as _;
 use esp_radio::wifi::{ClientConfig, ModeConfig, ScanConfig, WifiController, WifiDevice};
-// use smoltcp::iface::{SocketSet, SocketStorage};
 
 macro_rules! mk_static {
     ($t:ty,$val:expr) => {{
@@ -80,16 +80,19 @@ async fn main(spawner: Spawner) -> ! {
         wifi_interface,
         config,
         mk_static!(
-            embassy_net::StackResources<3>,
-            embassy_net::StackResources::<3>::new()
+            embassy_net::StackResources<6>,
+            embassy_net::StackResources::<6>::new()
         ),
         net_seed,
     );
     spawner.spawn(connection(wifi_controller)).ok();
     spawner.spawn(net_task(runner)).ok();
+    spawner.spawn(dns_task(stack)).ok();
     wait_for_connection(stack).await;
 
-    loop {}
+    loop {
+        Timer::after(Duration::from_secs(60)).await;
+    }
 
     // for inspiration have a look at the examples at https://github.com/esp-rs/esp-hal/tree/esp-hal-v1.0.0/examples
 }
@@ -117,9 +120,11 @@ async fn connection(mut controller: WifiController<'static>) {
     info!("Device capabilities: {:?}", controller.capabilities());
     loop {
         if esp_radio::wifi::sta_state() == esp_radio::wifi::WifiStaState::Connected {
+            info!("Wi-Fi connected, waiting for disconnect event");
             controller
                 .wait_for_event(esp_radio::wifi::WifiEvent::StaDisconnected)
                 .await;
+            warn!("Wi-Fi disconnected event received");
             Timer::after(Duration::from_millis(500)).await;
         }
         if !matches!(controller.is_started(), Ok(true)) {
@@ -128,7 +133,11 @@ async fn connection(mut controller: WifiController<'static>) {
                     .with_ssid(SSID.into())
                     .with_password(PASSWORD.into()),
             );
-            let _ = controller.set_config(&client_config);
+            if let Err(e) = controller.set_config(&client_config) {
+                error!("Failed to set Wi-Fi config: {:?}", e);
+                Timer::after(Duration::from_secs(2)).await;
+                continue;
+            }
             info!("Starting Wi-Fi in station mode...");
             controller
                 .start_async()
@@ -162,4 +171,108 @@ async fn connection(mut controller: WifiController<'static>) {
 async fn net_task(mut runner: Runner<'static, WifiDevice<'static>>) {
     info!("Starting network task");
     runner.run().await;
+}
+
+#[embassy_executor::task]
+async fn dns_task(stack: Stack<'static>) {
+    info!("Starting DNS proxy");
+    let rx_meta = mk_static!([PacketMetadata; 8], [PacketMetadata::EMPTY; 8]);
+    let tx_meta = mk_static!([PacketMetadata; 8], [PacketMetadata::EMPTY; 8]);
+    let rx_buf = mk_static!([u8; 1024], [0; 1024]);
+    let tx_buf = mk_static!([u8; 1024], [0; 1024]);
+    let mut dns_proxy = UdpSocket::new(stack, rx_meta, rx_buf, tx_meta, tx_buf);
+
+    match dns_proxy.bind(53) {
+        Ok(()) => {
+            info!("DNS proxy bound to port 53");
+        }
+        Err(e) => {
+            error!("Failed to bind DNS proxy: {:?}", e);
+            return;
+        }
+    }
+    loop {
+        let mut rx = [0u8; 512];
+        let mut tx = [0u8; 512];
+        info!("DNS proxy ready to receive");
+        match dns_proxy.recv_from(&mut rx).await {
+            Ok((size, endpoint)) => {
+                info!("Received DNS query");
+                println!("Received DNS query: {:?}", &rx[..size]);
+                if let Some(resp_len) = build_a_response(&rx[..size], &mut tx, [1, 2, 3, 4]) {
+                    println!("Sending DNS response: {:?}", &tx[..resp_len]);
+                    // TODO: check
+                    let _ = dns_proxy.send_to(&tx[..resp_len], endpoint).await;
+                }
+            }
+            Err(_) => {
+                error!("Failed to receive DNS query");
+            }
+        }
+    }
+}
+
+fn write_u16_be(buf: &mut [u8], off: usize, v: u16) {
+    buf[off] = (v >> 8) as u8;
+    buf[off + 1] = v as u8;
+}
+
+fn write_u32_be(buf: &mut [u8], off: usize, v: u32) {
+    buf[off] = (v >> 24) as u8;
+    buf[off + 1] = (v >> 16) as u8;
+    buf[off + 2] = (v >> 8) as u8;
+    buf[off + 3] = v as u8;
+}
+// This is AI written
+// TODO: Go through and possibly rewrite
+fn build_a_response(query: &[u8], resp: &mut [u8], ip: [u8; 4]) -> Option<usize> {
+    if query.len() < 12 {
+        return None;
+    }
+    // find end of QNAME (starts at byte 12, ends with 0x00)
+    let mut i = 12;
+    while i < query.len() && query[i] != 0 {
+        i += 1;
+    }
+    if i + 4 >= query.len() {
+        return None;
+    } // need 0 + QTYPE + QCLASS
+    let question_end = i + 5; // exclusive
+    // Header
+    // ID
+    resp[0] = query[0];
+    resp[1] = query[1];
+    // Flags: QR=1, RA=1, copy RD from query
+    let rd = query[2] & 0x01;
+    resp[2] = 0x80 | rd; // 1000_0000 + RD
+    resp[3] = 0x80; // RA=1, RCODE=0
+    // QDCOUNT=1, ANCOUNT=1, NSCOUNT=0, ARCOUNT=0
+    write_u16_be(resp, 4, 1);
+    write_u16_be(resp, 6, 1);
+    write_u16_be(resp, 8, 0);
+    write_u16_be(resp, 10, 0);
+    // Copy original question
+    let qlen = question_end - 12;
+    resp[12..12 + qlen].copy_from_slice(&query[12..question_end]);
+    // Answer starts after question
+    let mut p = 12 + qlen;
+    // NAME = pointer to query name at offset 12 => 0xC00C
+    write_u16_be(resp, p, 0xC00C);
+    p += 2;
+    // TYPE = A
+    write_u16_be(resp, p, 1);
+    p += 2;
+    // CLASS = IN
+    write_u16_be(resp, p, 1);
+    p += 2;
+    // TTL = 60
+    write_u32_be(resp, p, 60);
+    p += 4;
+    // RDLENGTH = 4
+    write_u16_be(resp, p, 4);
+    p += 2;
+    // RDATA = IPv4
+    resp[p..p + 4].copy_from_slice(&ip);
+    p += 4;
+    Some(p)
 }
