@@ -46,10 +46,6 @@ const PASSWORD: &str = match option_env!("PASSWORD") {
     Some(password) => password,
     None => "your-password",
 };
-// TODO:
-//- Set a DHCP reservation in router for ESP MAC -> 192.168.1.50
-//- Then configure router DHCP DNS to 192.168.1.50
-// const STATIC_IP: &'static str = "192.168.1.50"; //env!("STATIC_IP");
 
 #[allow(
     clippy::large_stack_frames,
@@ -89,7 +85,6 @@ async fn main(spawner: Spawner) -> ! {
         ),
         net_seed,
     );
-    // TODO: Spawn some task
     spawner.spawn(connection(wifi_controller)).ok();
     spawner.spawn(net_task(runner)).ok();
     wait_for_connection(stack).await;
