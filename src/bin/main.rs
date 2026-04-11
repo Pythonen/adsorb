@@ -23,7 +23,7 @@ macro_rules! mk_static {
     ($t:ty,$val:expr) => {{
         static STATIC_CELL: static_cell::StaticCell<$t> = static_cell::StaticCell::new();
         #[deny(unused_attributes)]
-        let x = STATIC_CELL.uninit().write(($val));
+        let x = STATIC_CELL.uninit().write($val);
         x
     }};
 }
@@ -72,7 +72,7 @@ async fn main(spawner: Spawner) -> ! {
         esp_radio::init().expect("Failed to initialize Wi-Fi/BLE controller")
     );
     let (wifi_controller, interfaces) =
-        esp_radio::wifi::new(&radio_init, peripherals.WIFI, Default::default())
+        esp_radio::wifi::new(radio_init, peripherals.WIFI, Default::default())
             .expect("Failed to initialize Wi-Fi controller");
     let wifi_interface = interfaces.sta;
     let rng = esp_hal::rng::Rng::new();
@@ -121,14 +121,11 @@ async fn connection(mut controller: WifiController<'static>) {
     info!("Starting connection task");
     info!("Device capabilities: {:?}", controller.capabilities());
     loop {
-        match esp_radio::wifi::sta_state() {
-            esp_radio::wifi::WifiStaState::Connected => {
-                controller
-                    .wait_for_event(esp_radio::wifi::WifiEvent::StaDisconnected)
-                    .await;
-                Timer::after(Duration::from_millis(500)).await;
-            }
-            _ => {}
+        if esp_radio::wifi::sta_state() == esp_radio::wifi::WifiStaState::Connected {
+            controller
+                .wait_for_event(esp_radio::wifi::WifiEvent::StaDisconnected)
+                .await;
+            Timer::after(Duration::from_millis(500)).await;
         }
         if !matches!(controller.is_started(), Ok(true)) {
             let client_config = ModeConfig::Client(
