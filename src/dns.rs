@@ -58,6 +58,23 @@ impl DnsHeader {
     }
 }
 
+struct QuestionSection<'a> {
+    qname: &'a [u8],
+    qtype: u16,
+    qclass: u16,
+}
+
+impl<'a> QuestionSection<'a> {
+    pub fn new(qname: &'a [u8], qtype: u16, qclass: u16) -> Self {
+        Self {
+            qname,
+            qtype,
+            qclass,
+        }
+    }
+}
+
+// TODO: we could have some running pointer for accessing the bytes
 pub fn parse_message(query: &[u8]) -> Option<DnsHeader> {
     // Malformed, as header should be at least 12
     if query.len() < 12 {
@@ -89,6 +106,21 @@ pub fn parse_message(query: &[u8]) -> Option<DnsHeader> {
         z,
         rcode,
     };
+
+    let questions = &query[12..];
+    let mut qname_end = 0;
+    while qname_end < questions.len() && questions[qname_end] != 0 {
+        qname_end += 1;
+    }
+    // 5 is 0 + qtype + qclass
+    if questions.len() < qname_end + 5 {
+        return None;
+    }
+    let qname = &questions[..qname_end];
+    let qtype = u16::from_be_bytes([questions[qname_end + 1], questions[qname_end + 2]]);
+    let qclass = u16::from_be_bytes([questions[qname_end + 3], questions[qname_end + 4]]);
+
+    let question_section = QuestionSection::new(qname, qtype, qclass);
 
     Some(DnsHeader::new(
         id, flags, qd_count, an_count, ns_count, ar_count,
