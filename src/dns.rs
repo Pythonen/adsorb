@@ -1,3 +1,5 @@
+#![allow(dead_code)] // TODO: When we actually use everything we parse, this can be removed
+use defmt::Format;
 pub struct DnsHeader {
     id: u16,
     flags: Flags,
@@ -74,8 +76,14 @@ impl<'a> QuestionSection<'a> {
     }
 }
 
+pub struct ParsedQuery<'a> {
+    header: DnsHeader,
+    question: QuestionSection<'a>,
+    question_wire: &'a [u8],
+}
+
 // TODO: we could have some running pointer for accessing the bytes
-pub fn parse_message(query: &[u8]) -> Option<DnsHeader> {
+pub fn parse_message(query: &[u8]) -> Option<ParsedQuery<'_>> {
     // Malformed, as header should be at least 12
     if query.len() < 12 {
         return None;
@@ -107,10 +115,18 @@ pub fn parse_message(query: &[u8]) -> Option<DnsHeader> {
         rcode,
     };
 
+    // TODO: We do not support multiple labels yet
+    if qd_count != 1 {
+        return None;
+    }
+
     let questions = &query[12..];
     let mut qname_end = 0;
     while qname_end < questions.len() && questions[qname_end] != 0 {
         qname_end += 1;
+    }
+    if qname_end == questions.len() {
+        return None;
     }
     // 5 is 0 + qtype + qclass
     if questions.len() < qname_end + 5 {
@@ -121,14 +137,88 @@ pub fn parse_message(query: &[u8]) -> Option<DnsHeader> {
     let qclass = u16::from_be_bytes([questions[qname_end + 3], questions[qname_end + 4]]);
 
     let question_section = QuestionSection::new(qname, qtype, qclass);
+    let question_wire = &questions[..qname_end + 5];
 
-    Some(DnsHeader::new(
-        id, flags, qd_count, an_count, ns_count, ar_count,
-    ))
+    Some(ParsedQuery {
+        header: DnsHeader::new(id, flags, qd_count, an_count, ns_count, ar_count),
+        question: question_section,
+        question_wire,
+    })
+}
+
+#[derive(Format)]
+pub enum BuildError {
+    OutputTooSmall,
+    UnsupportedQtype(u16),
+    UnsupportedQclass(u16),
+    NameCompressionOffsetInvalid,
+}
+
+pub fn build_response(
+    parsed: &ParsedQuery,
+    out: &mut [u8],
+    answer_ip: [u8; 4],
+) -> Result<usize, BuildError> {
+    if parsed.question.qtype != 1 {
+        return Err(BuildError::UnsupportedQtype(parsed.question.qtype));
+    }
+    if parsed.question.qclass != 1 {
+        return Err(BuildError::UnsupportedQclass(parsed.question.qclass));
+    }
+
+    // header(12) + question(qname + 1 + qtype + qclass) + answer(16)
+    let question_len = parsed.question_wire.len();
+    let response_len = 12 + question_len + 16;
+    if out.len() < response_len {
+        return Err(BuildError::OutputTooSmall);
+    }
+
+    // Header
+    write_u16_be(out, 0, parsed.header.id);
+    let rd = parsed.header.flags.rd as u16;
+    let flags = 0x8000 | 0x0080 | (rd << 8); // QR=1, RA=1, copy RD
+    write_u16_be(out, 2, flags);
+    write_u16_be(out, 4, 1); // QDCOUNT
+    write_u16_be(out, 6, 1); // ANCOUNT
+    write_u16_be(out, 8, 0); // NSCOUNT
+    write_u16_be(out, 10, 0); // ARCOUNT
+
+    // Question (echoed)
+    let mut p = 12;
+    out[p..p + parsed.question_wire.len()].copy_from_slice(parsed.question_wire);
+    p += parsed.question_wire.len();
+
+    // Answer
+    write_u16_be(out, p, 0xC00C); // name pointer to original qname at offset 12
+    p += 2;
+    write_u16_be(out, p, 1); // TYPE=A
+    p += 2;
+    write_u16_be(out, p, 1); // CLASS=IN
+    p += 2;
+    write_u32_be(out, p, 60); // TTL
+    p += 4;
+    write_u16_be(out, p, 4); // RDLENGTH
+    p += 2;
+    out[p..p + 4].copy_from_slice(&answer_ip);
+    p += 4;
+
+    Ok(p)
 }
 
 fn get_bits(value: u16, start: u8, length: u8) -> u16 {
     (value >> start) & ((1 << length) - 1)
+}
+
+fn write_u16_be(buf: &mut [u8], off: usize, v: u16) {
+    buf[off] = (v >> 8) as u8;
+    buf[off + 1] = v as u8;
+}
+
+fn write_u32_be(buf: &mut [u8], off: usize, v: u32) {
+    buf[off] = (v >> 24) as u8;
+    buf[off + 1] = (v >> 16) as u8;
+    buf[off + 2] = (v >> 8) as u8;
+    buf[off + 3] = v as u8;
 }
 
 // #[cfg(all(test, not(target_arch = "xtensa")))]
