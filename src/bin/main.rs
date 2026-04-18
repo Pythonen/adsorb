@@ -204,7 +204,12 @@ async fn dns_task(stack: Stack<'static>) {
                     match build_response(&parsed, &mut tx, [1, 2, 3, 4]) {
                         Ok(resp_len) => {
                             println!("Sending DNS response: {:?}", &tx[..resp_len]);
-                            let _ = dns_proxy.send_to(&tx[..resp_len], endpoint).await;
+                            match dns_proxy.send_to(&tx[..resp_len], endpoint).await {
+                                Ok(_) => {}
+                                Err(e) => {
+                                    error!("Failed to send DNS response: {:?}", e);
+                                }
+                            }
                         }
                         Err(e) => {
                             error!("Failed to build DNS response: {:?}", e);

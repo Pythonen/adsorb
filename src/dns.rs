@@ -100,6 +100,13 @@ pub fn parse_message(query: &[u8]) -> Option<ParsedQuery<'_>> {
     let ra = (flags >> 7) & 1 != 0;
     let z = get_bits(flags, 4, 3) as u8;
     let rcode = get_bits(flags, 0, 4) as u8;
+
+    // Only accept standard DNS queries. This parser feeds request handling,
+    // so reject responses, unsupported opcodes, and packets with reserved
+    // header bits set.
+    if qr || !matches!(op_code, Opcode::Query) || z != 0 {
+        return None;
+    }
     let qd_count = u16::from_be_bytes([header[4], header[5]]);
     let an_count = u16::from_be_bytes([header[6], header[7]]);
     let ns_count = u16::from_be_bytes([header[8], header[9]]);
@@ -115,7 +122,8 @@ pub fn parse_message(query: &[u8]) -> Option<ParsedQuery<'_>> {
         rcode,
     };
 
-    // TODO: We do not support multiple labels yet
+    // TODO: We currently keep QNAME in raw DNS wire format. Multi-label names are
+    // accepted, but labels are not decoded and compressed names/pointers are not supported.
     if qd_count != 1 {
         return None;
     }
