@@ -7,6 +7,7 @@
 )]
 #![deny(clippy::large_stack_frames)]
 
+use adsorb::dns::{build_response, parse_message};
 use defmt::{error, info, println, warn};
 use embassy_executor::Spawner;
 use embassy_net::{
@@ -199,10 +200,23 @@ async fn dns_task(stack: Stack<'static>) {
             Ok((size, endpoint)) => {
                 info!("Received DNS query");
                 println!("Received DNS query: {:?}", &rx[..size]);
-                if let Some(resp_len) = build_a_response(&rx[..size], &mut tx, [1, 2, 3, 4]) {
-                    println!("Sending DNS response: {:?}", &tx[..resp_len]);
-                    // TODO: check
-                    let _ = dns_proxy.send_to(&tx[..resp_len], endpoint).await;
+                if let Some(parsed) = parse_message(&rx[..size]) {
+                    match build_response(&parsed, &mut tx, [1, 2, 3, 4]) {
+                        Ok(resp_len) => {
+                            println!("Sending DNS response: {:?}", &tx[..resp_len]);
+                            match dns_proxy.send_to(&tx[..resp_len], endpoint).await {
+                                Ok(_) => {}
+                                Err(e) => {
+                                    error!("Failed to send DNS response: {:?}", e);
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            error!("Failed to build DNS response: {:?}", e);
+                        }
+                    }
+                } else {
+                    warn!("Failed to parse DNS query");
                 }
             }
             Err(_) => {
@@ -210,69 +224,4 @@ async fn dns_task(stack: Stack<'static>) {
             }
         }
     }
-}
-
-fn write_u16_be(buf: &mut [u8], off: usize, v: u16) {
-    buf[off] = (v >> 8) as u8;
-    buf[off + 1] = v as u8;
-}
-
-fn write_u32_be(buf: &mut [u8], off: usize, v: u32) {
-    buf[off] = (v >> 24) as u8;
-    buf[off + 1] = (v >> 16) as u8;
-    buf[off + 2] = (v >> 8) as u8;
-    buf[off + 3] = v as u8;
-}
-// This is AI written
-// TODO: Go through and possibly rewrite
-fn build_a_response(query: &[u8], resp: &mut [u8], ip: [u8; 4]) -> Option<usize> {
-    if query.len() < 12 {
-        return None;
-    }
-    // find end of QNAME (starts at byte 12, ends with 0x00)
-    let mut i = 12;
-    while i < query.len() && query[i] != 0 {
-        i += 1;
-    }
-    if i + 4 >= query.len() {
-        return None;
-    } // need 0 + QTYPE + QCLASS
-    let question_end = i + 5; // exclusive
-    // Header
-    // ID
-    resp[0] = query[0];
-    resp[1] = query[1];
-    // Flags: QR=1, RA=1, copy RD from query
-    let rd = query[2] & 0x01;
-    resp[2] = 0x80 | rd; // 1000_0000 + RD
-    resp[3] = 0x80; // RA=1, RCODE=0
-    // QDCOUNT=1, ANCOUNT=1, NSCOUNT=0, ARCOUNT=0
-    write_u16_be(resp, 4, 1);
-    write_u16_be(resp, 6, 1);
-    write_u16_be(resp, 8, 0);
-    write_u16_be(resp, 10, 0);
-    // Copy original question
-    let qlen = question_end - 12;
-    resp[12..12 + qlen].copy_from_slice(&query[12..question_end]);
-    // Answer starts after question
-    let mut p = 12 + qlen;
-    // NAME = pointer to query name at offset 12 => 0xC00C
-    write_u16_be(resp, p, 0xC00C);
-    p += 2;
-    // TYPE = A
-    write_u16_be(resp, p, 1);
-    p += 2;
-    // CLASS = IN
-    write_u16_be(resp, p, 1);
-    p += 2;
-    // TTL = 60
-    write_u32_be(resp, p, 60);
-    p += 4;
-    // RDLENGTH = 4
-    write_u16_be(resp, p, 4);
-    p += 2;
-    // RDATA = IPv4
-    resp[p..p + 4].copy_from_slice(&ip);
-    p += 4;
-    Some(p)
 }
