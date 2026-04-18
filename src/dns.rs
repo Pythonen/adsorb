@@ -50,12 +50,12 @@ impl DnsHeader {
         ar_count: u16,
     ) -> Self {
         Self {
-            id: id,
-            flags: flags,
-            qd_count: qd_count,
-            an_count: an_count,
-            ns_count: ns_count,
-            ar_count: ar_count,
+            id,
+            flags,
+            qd_count,
+            an_count,
+            ns_count,
+            ar_count,
         }
     }
 }
